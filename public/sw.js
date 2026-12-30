@@ -20,13 +20,14 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const href = event.notification.data?.href || '/';
+  const target = new URL(event.notification.data?.href || '/', self.location.origin);
+  const href = target.origin === self.location.origin ? target.href : self.location.origin + '/';
   event.waitUntil(
     (async () => {
       const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const c of all) {
-        if (c.url.includes(href)) {
-          c.focus();
+        if (c.url === href) {
+          await c.focus();
           return;
         }
       }

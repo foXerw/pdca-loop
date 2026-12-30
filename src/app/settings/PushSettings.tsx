@@ -65,8 +65,8 @@ export function PushSettings() {
           process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY!,
         ) as BufferSource,
       });
-      setSubscription(sub);
       await subscribePushAction(JSON.parse(JSON.stringify(sub)));
+      setSubscription(sub);
       setStatus('已启用浏览器推送 ✅');
     } catch (e) {
       setStatus(`订阅失败：${e instanceof Error ? e.message : String(e)}`);
@@ -75,9 +75,10 @@ export function PushSettings() {
 
   async function unsubscribe(): Promise<void> {
     try {
-      await subscription?.unsubscribe();
+      if (!subscription) return;
+      await unsubscribePushAction(subscription.endpoint);
+      await subscription.unsubscribe();
       setSubscription(null);
-      await unsubscribePushAction(subscription?.endpoint ?? '');
       setStatus('已取消推送。');
     } catch (e) {
       setStatus(`取消失败：${e instanceof Error ? e.message : String(e)}`);
@@ -85,17 +86,21 @@ export function PushSettings() {
   }
 
   async function sendTest(): Promise<void> {
-    const r = await sendTestPushAction();
-    setStatus(r.sent > 0 ? '已发送测试通知。' : '未发送（可能未订阅或服务端未配 VAPID）。');
+    try {
+      const r = await sendTestPushAction();
+      setStatus(r.sent > 0 ? '已发送测试通知。' : '未发送，请检查订阅与 VAPID 配置。');
+    } catch {
+      setStatus('测试通知发送失败，请稍后再试。');
+    }
   }
 
   if (!supported) {
-    return <p className="text-sm text-neutral-500">当前浏览器不支持 Web Push。</p>;
+    return <p className="muted">当前浏览器不支持 Web Push。</p>;
   }
 
   return (
     <div className="space-y-2">
-      <p className="text-sm text-neutral-600 dark:text-neutral-400">
+      <p className="muted">
         启用后，到「每日检查时间」未完成的待办/打卡/回顾会以系统通知弹出，即使没开应用。
       </p>
       {subscription ? (
@@ -105,14 +110,14 @@ export function PushSettings() {
             <button
               type="button"
               onClick={sendTest}
-              className="rounded-md border border-neutral-300 px-3 py-1.5 text-sm hover:border-neutral-500 dark:border-neutral-700"
+              className="btn"
             >
               发送测试通知
             </button>
             <button
               type="button"
               onClick={unsubscribe}
-              className="rounded-md border border-neutral-300 px-3 py-1.5 text-sm text-neutral-500 hover:border-neutral-500 dark:border-neutral-700"
+              className="btn"
             >
               取消订阅
             </button>
@@ -122,7 +127,7 @@ export function PushSettings() {
         <button
           type="button"
           onClick={subscribe}
-          className="rounded-md bg-neutral-900 px-3 py-1.5 text-sm text-white hover:bg-neutral-700 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-300"
+          className="btn primary"
         >
           启用浏览器推送
         </button>

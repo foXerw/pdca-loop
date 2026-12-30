@@ -1,159 +1,98 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { Flag, ListTodo, PenLine, History } from 'lucide-react';
 import { getPlan } from '@/lib/server/actions/plan';
 import { listTasksByPlan } from '@/lib/server/actions/task';
 import { listCheckIns, getPlanProgress } from '@/lib/server/actions/checkin';
 import { listMilestonesByPlan } from '@/lib/server/actions/milestone';
 import { milestoneStatus, projectedFinishDate } from '@/lib/rules/progress';
-import { planKind } from '@/lib/rules/kind';
-import { ProgressBar } from '@/app/ui/ProgressBar';
-import { TaskList } from './TaskList';
+import { dayKey } from '@/lib/rules/calendar';
+import { PlanMetrics, statusLabels } from '@/app/ui/PlanCard';
+import { TaskRow } from '@/app/ui/TaskRow';
+import { TaskForm } from '@/app/ui/TaskForm';
 import { CheckInForm } from './CheckInForm';
 import { PlanStatusControls } from './PlanStatusControls';
-import { EditPlanForm } from './EditPlanForm';
+import { PlanForm } from '../new/PlanForm';
 import { MilestoneList } from './MilestoneList';
 
-export const dynamic = 'force-dynamic';
-
-const STATUS_LABEL: Record<string, string> = {
-  active: '进行中',
-  paused: '已暂停',
-  done: '已完成',
-  archived: '已归档',
-};
-
-function formatDateTime(d: Date): string {
-  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-}
+export const metadata = { title: '计划详情' };
 
 export default async function PlanDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const plan = await getPlan(id);
   if (!plan) notFound();
-
-  const [tasks, checkIns, { progress, streak, thisPeriodCount }, milestones] = await Promise.all([
-    listTasksByPlan(id),
-    listCheckIns(id),
-    getPlanProgress(id),
-    listMilestonesByPlan(id),
-  ]);
-
   const now = new Date();
-  const milestonesWithStatus = milestones.map((m) => ({
-    ...m,
-    derived: milestoneStatus(m, progress, now),
-  }));
-
-  const kind = planKind(plan);
-  const remaining = kind.isQuantitative && plan.targetValue ? Math.max(0, plan.targetValue - progress) : 0;
-  const projected = kind.isQuantitative && plan.targetValue
-    ? projectedFinishDate(progress, plan.targetValue, plan.startAt, now)
-    : null;
-  const showMilestones = kind.hasDeadline || milestones.length > 0;
+  const [tasks, checkIns, metrics, milestones] = await Promise.all([
+    listTasksByPlan(id, now), listCheckIns(id, 10), getPlanProgress(id, now), listMilestonesByPlan(id),
+  ]);
+  const remaining = Math.max(0, (plan.targetValue ?? 0) - metrics.progress);
+  const projected = remaining && plan.targetValue
+    ? projectedFinishDate(metrics.progress, plan.targetValue, plan.startAt, now) : null;
 
   return (
-    <main className="mx-auto max-w-3xl px-4 py-6">
-      <Link
-        href="/"
-        className="text-sm text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100"
-      >
-        ← 仪表盘
-      </Link>
-
-      <header className="mt-2">
-        <div className="flex items-center gap-2 text-xs text-neutral-500">
-          <span>{kind.hasDeadline ? '终点型' : '持续型'}</span>
-          <span>·</span>
-          <span>{STATUS_LABEL[plan.status] ?? plan.status}</span>
+    <main className="shell">
+      <Link href="/plans" className="back">← 全部计划</Link>
+      <section className="panel mb-5">
+        <div className="section-title flex-wrap">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1>{plan.title}</h1><span className="tag">{statusLabels[plan.status]}</span>
+          </div>
+          <Link className="text-link" href={`/reviews/new?planId=${id}`}>写回顾 →</Link>
         </div>
-        <h1 className="mt-1 text-xl font-semibold">{plan.title}</h1>
-        {plan.description && (
-          <p className="mt-1 whitespace-pre-wrap text-sm text-neutral-600 dark:text-neutral-400">
-            {plan.description}
-          </p>
-        )}
-      </header>
-
-      <section className="mt-4 rounded-lg border border-neutral-200 p-4 dark:border-neutral-800">
-        {kind.isQuantitative ? (
-          <div className="space-y-1">
-            <ProgressBar value={progress} target={plan.targetValue} />
-            <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs text-neutral-500">
-              <span>
-                {progress.toLocaleString()}{plan.targetUnit ? ` ${plan.targetUnit}` : ''}
-                {' / '}{plan.targetValue?.toLocaleString() ?? '—'}{plan.targetUnit ? ` ${plan.targetUnit}` : ''}
-              </span>
-              <span>剩余 {remaining.toLocaleString()}{plan.targetUnit ? ` ${plan.targetUnit}` : ''}</span>
-              {plan.dueAt && <span>截止 {plan.dueAt.toLocaleDateString('zh-CN')}</span>}
-              {projected && <span>按当前速率预计 {projected.toLocaleDateString('zh-CN')} 达成</span>}
-            </div>
-          </div>
-        ) : kind.isRecurring ? (
-          <div className="flex items-center gap-4 text-sm">
-            {kind.cadence === 'weekly' ? (
-              <>
-                <span>本周 {thisPeriodCount ?? 0}/{plan.cadenceTimes ?? 1} 次</span>
-                <span className="text-neutral-500">连续 {streak.current} 周（最长 {streak.longest} 周）</span>
-              </>
-            ) : (
-              <>
-                <span>🔥 当前连续 {streak.current} 天</span>
-                <span className="text-neutral-500">最长 {streak.longest} 天</span>
-              </>
-            )}
-          </div>
-        ) : (
-          <p className="text-sm text-neutral-500">无量化目标，靠里程碑推进。</p>
+        {plan.description && <p className="muted whitespace-pre-wrap mt-2">{plan.description}</p>}
+        <PlanMetrics plan={{ ...plan, ...metrics }} />
+        {plan.targetValue != null && (
+          <p className="meta">剩余 {remaining.toLocaleString('zh-CN')} {plan.targetUnit}
+            {projected && ` · 按当前速率预计 ${projected.toLocaleDateString('zh-CN')} 达成`}</p>
         )}
       </section>
 
-      {showMilestones && (
-        <section className="mt-6">
-          <h2 className="mb-2 text-sm font-medium text-neutral-500">里程碑</h2>
-          <MilestoneList planId={plan.id} milestones={milestonesWithStatus} />
-        </section>
-      )}
-
-      <section className="mt-6">
-        <h2 className="mb-2 text-sm font-medium text-neutral-500">任务</h2>
-        <TaskList planId={plan.id} tasks={tasks} />
-      </section>
-
-      <section className="mt-6">
-        <h2 className="mb-2 text-sm font-medium text-neutral-500">打卡</h2>
-        <CheckInForm planId={plan.id} isQuantitative={kind.isQuantitative} />
-      </section>
-
-      {checkIns.length > 0 && (
-        <section className="mt-4">
-          <h2 className="mb-2 text-sm font-medium text-neutral-500">最近打卡</h2>
-          <ul className="space-y-1">
-            {checkIns.slice(0, 10).map((c) => (
-              <li key={c.id} className="rounded-md border border-neutral-200 px-3 py-2 text-sm dark:border-neutral-800">
-                <div className="flex items-center justify-between">
-                  <span>
-                    {c.mood ? `${c.mood} ` : ''}
-                    {c.value != null && <span className="tabular-nums">+{c.value} </span>}
-                    {c.note || <span className="text-neutral-400">无备注</span>}
-                  </span>
-                  <span className="text-xs text-neutral-500">{formatDateTime(c.occurredAt)}</span>
+      <div className="detail-grid">
+        <div className="stack">
+          <section className="panel">
+            <h2><ListTodo />任务<span className="number">{tasks.filter(t => t.status === 'done').length}/{tasks.length}</span></h2>
+            <ul className="task-list">
+              {tasks.map(({ id, title, status, recurrence, dueAt }) => (
+                <TaskRow key={id} task={{ id, title, status, recurrence }} date={dueAt?.toLocaleDateString('zh-CN')} />
+              ))}
+            </ul>
+            <TaskForm planId={id} today={dayKey(now)} />
+          </section>
+          <section className="panel stack">
+            <h2><Flag />里程碑</h2>
+            <MilestoneList planId={id} milestones={milestones.map(m => ({
+              ...m, derived: milestoneStatus(m, metrics.progress, now), dateLabel: m.targetDate.toLocaleDateString('zh-CN'),
+            }))} />
+          </section>
+          <section className="panel stack">
+            <h2>调整计划</h2>
+            <PlanStatusControls id={id} status={plan.status} />
+            <details>
+              <summary className="text-link mb-3">编辑计划</summary>
+              <PlanForm plan={{ ...plan, dueAt: plan.dueAt ? dayKey(plan.dueAt) : '' }} />
+            </details>
+          </section>
+        </div>
+        <div className="stack">
+          <section className="panel stack">
+            <h2><PenLine />打卡</h2>
+            <CheckInForm planId={id} isQuantitative={plan.targetValue != null} />
+          </section>
+          <section className="panel stack">
+            <h2><History />最近打卡</h2>
+            {!checkIns.length && <p className="muted">打卡后，在这里查看最近 10 条记录。</p>}
+            {checkIns.map(c => (
+              <article key={c.id}>
+                <div className="flex justify-between items-center gap-2">
+                  <strong>{c.mood} {c.value != null ? `${c.value >= 0 ? '+' : ''}${c.value} ${plan.targetUnit ?? ''}` : '已打卡'}</strong>
+                  <time className="meta">{c.occurredAt.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time>
                 </div>
-              </li>
+                {c.note && <p className="muted whitespace-pre-wrap">{c.note}</p>}
+              </article>
             ))}
-          </ul>
-        </section>
-      )}
-
-      <section className="mt-8 grid gap-4 sm:grid-cols-2">
-        <div>
-          <h2 className="mb-2 text-sm font-medium text-neutral-500">调整</h2>
-          <PlanStatusControls id={plan.id} status={plan.status} />
+          </section>
         </div>
-        <div>
-          <h2 className="mb-2 text-sm font-medium text-neutral-500">编辑</h2>
-          <EditPlanForm plan={plan} />
-        </div>
-      </section>
+      </div>
     </main>
   );
 }

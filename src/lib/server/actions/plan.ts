@@ -1,107 +1,76 @@
 import 'server-only';
+import type { Plan } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { getCurrentUserId } from '@/lib/server/context';
-import { touch, ActionError } from './_shared';
-import { sumProgress } from '@/lib/rules/progress';
-import { computeStreak, weekMondayKey } from '@/lib/rules/streak';
+import { ActionError, missingRecord } from './_shared';
+import { summarizePlan } from '@/lib/rules/overview';
 import type { PlanCadence } from '@/lib/rules/kind';
-import type { Plan } from '@prisma/client';
 
 export type PlanStatus = 'active' | 'paused' | 'done' | 'archived';
 
-export async function createPlan(input: {
+type PlanFields = {
   title: string;
   cadence?: PlanCadence;
-  cadenceTimes?: number;
-  targetValue?: number;
-  targetUnit?: string;
-  dueAt?: Date;
+  cadenceTimes?: number | null;
+  targetValue?: number | null;
+  targetUnit?: string | null;
+  dueAt?: Date | null;
   description?: string;
-}): Promise<Plan> {
-  const userId = await getCurrentUserId();
-  const cadence: PlanCadence = input.cadence ?? 'none';
-  const plan = await prisma.plan.create({
-    data: {
-      userId,
-      title: input.title,
-      cadence,
-      cadenceTimes: input.cadenceTimes ?? null,
-      targetValue: input.targetValue ?? null,
-      targetUnit: input.targetUnit ?? null,
-      dueAt: input.dueAt ?? null,
-      description: input.description ?? '',
-    },
-  });
-  touch();
-  return plan;
-}
-
-export async function listPlans(): Promise<Plan[]> {
-  const userId = await getCurrentUserId();
-  return prisma.plan.findMany({
-    where: { userId },
-    orderBy: { createdAt: 'desc' },
-  });
-}
-
-export type PlanOverview = Plan & {
-  progress: number;
-  streak: { current: number; longest: number };
-  thisPeriodCount: number | null;
 };
 
-// 仪表盘用：活跃计划 + 进度/streak。个人量级 N+1 可接受。
-export async function listActivePlansOverview(): Promise<PlanOverview[]> {
+function normalize(input: Partial<PlanFields>) {
+  const { cadence, cadenceTimes, targetValue } = input;
+  if (cadenceTimes != null && (!Number.isInteger(cadenceTimes) || cadenceTimes < 1)) {
+    throw new ActionError('bad_input', '每周次数必须是正整数');
+  }
+  if (targetValue != null && (!Number.isFinite(targetValue) || targetValue <= 0)) {
+    throw new ActionError('bad_input', '目标值必须大于零');
+  }
+  return { ...input, cadenceTimes: cadence && cadence !== 'weekly' ? null : cadenceTimes };
+}
+
+export async function createPlan(input: PlanFields): Promise<Plan> {
+  const userId = await getCurrentUserId();
+  return prisma.plan.create({ data: { ...normalize({ cadence: 'none', ...input }), title: input.title, userId } });
+}
+
+export async function listPlans() {
+  const userId = await getCurrentUserId();
+  return prisma.plan.findMany({ where: { userId }, orderBy: { createdAt: 'desc' } });
+}
+
+export type PlanOverview = Plan & ReturnType<typeof summarizePlan>;
+
+export async function listPlanOverviews(now: Date, status?: PlanStatus): Promise<PlanOverview[]> {
   const userId = await getCurrentUserId();
   const plans = await prisma.plan.findMany({
-    where: { userId, status: 'active' },
+    where: { userId, status },
     orderBy: { createdAt: 'desc' },
+    include: {
+      checkIns: {
+        where: { userId, occurredAt: { lte: now } },
+        select: { value: true, occurredAt: true },
+      },
+    },
   });
-  const now = new Date();
-  const result: PlanOverview[] = [];
-  for (const plan of plans) {
-    const cis = await prisma.checkIn.findMany({
-      where: { planId: plan.id, userId },
-      select: { value: true, occurredAt: true },
-    });
-    const cadence = plan.cadence as PlanCadence;
-    const thisWeek = weekMondayKey(now);
-    result.push({
-      ...plan,
-      progress: sumProgress(cis),
-      streak: computeStreak(cis, now, cadence, plan.cadenceTimes ?? undefined),
-      thisPeriodCount: cadence === 'weekly'
-        ? cis.filter((c) => weekMondayKey(c.occurredAt) === thisWeek).length
-        : null,
-    });
-  }
-  return result;
+  return plans.map(({ checkIns, ...plan }) => ({ ...plan, ...summarizePlan(plan, checkIns, now) }));
 }
 
-export async function getPlan(id: string): Promise<Plan | null> {
-  const userId = await getCurrentUserId();
-  return prisma.plan.findFirst({ where: { id, userId } });
+export function listActivePlansOverview(now = new Date()) {
+  return listPlanOverviews(now, 'active');
 }
 
-export async function updatePlan(
-  id: string,
-  patch: Partial<{ title: string; description: string; targetValue: number; targetUnit: string; dueAt: Date | null }>,
-): Promise<Plan> {
+export async function getPlan(id: string) {
   const userId = await getCurrentUserId();
-  const plan = await prisma.plan.updateMany({ where: { id, userId }, data: patch });
-  if (plan.count === 0) throw new ActionError('not_found', 'plan not found');
-  const updated = await prisma.plan.findUnique({ where: { id } });
-  if (!updated) throw new ActionError('not_found', 'plan not found');
-  touch();
-  return updated;
+  return prisma.plan.findUnique({ where: { id, userId } });
 }
 
-export async function setPlanStatus(id: string, status: PlanStatus): Promise<Plan> {
+export async function updatePlan(id: string, patch: Partial<PlanFields>) {
   const userId = await getCurrentUserId();
-  const res = await prisma.plan.updateMany({ where: { id, userId }, data: { status } });
-  if (res.count === 0) throw new ActionError('not_found', 'plan not found');
-  const updated = await prisma.plan.findUnique({ where: { id } });
-  if (!updated) throw new ActionError('not_found', 'plan not found');
-  touch();
-  return updated;
+  return prisma.plan.update({ where: { id, userId }, data: normalize(patch) }).catch(missingRecord);
+}
+
+export async function setPlanStatus(id: string, status: PlanStatus) {
+  const userId = await getCurrentUserId();
+  return prisma.plan.update({ where: { id, userId }, data: { status } }).catch(missingRecord);
 }

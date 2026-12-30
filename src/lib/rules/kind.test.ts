@@ -55,7 +55,7 @@ describe('planKind', () => {
   it('treats null/undefined cadence as none', () => {
     expect(planKind({ cadence: null }).cadence).toBe('none');
     expect(planKind({}).cadence).toBe('none');
-    expect(planKind({ cadence: 'garbage' }).cadence).toBe('garbage'); // 透传，不做白名单校验
+    expect(planKind({ cadence: 'garbage' }).cadence).toBe('none'); // 旧库的非法节奏不应误触发每日打卡
   });
 
   it('drops cadenceTimes when not recurring', () => {

@@ -16,13 +16,13 @@ export type PlanKind = {
 };
 
 export function planKind(plan: PlanLike): PlanKind {
-  const cadence = (plan.cadence ?? 'none') as PlanCadence;
+  const cadence = plan.cadence === 'daily' || plan.cadence === 'weekly' ? plan.cadence : 'none';
   const isRecurring = cadence !== 'none';
   return {
     hasDeadline: plan.dueAt != null,
     isQuantitative: plan.targetValue != null,
     isRecurring,
     cadence,
-    cadenceTimes: isRecurring && plan.cadenceTimes != null ? plan.cadenceTimes : null,
+    cadenceTimes: cadence === 'weekly' && plan.cadenceTimes != null && plan.cadenceTimes > 0 ? plan.cadenceTimes : null,
   };
 }

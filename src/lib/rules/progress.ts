@@ -1,3 +1,5 @@
+import { startOfDay } from './calendar';
+
 export type CheckInValue = { value?: number | null };
 
 export function sumProgress(checkIns: CheckInValue[]): number {
@@ -17,7 +19,7 @@ export function milestoneStatus(
 ): 'todo' | 'done' | 'overdue' {
   if (m.status === 'done') return 'done';
   if (m.targetValue != null && progress >= m.targetValue) return 'done';
-  if (now > m.targetDate) return 'overdue';
+  if (now >= startOfDay(m.targetDate, 1)) return 'overdue';
   return 'todo';
 }
 

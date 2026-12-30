@@ -1,96 +1,37 @@
 import 'server-only';
 import { prisma } from '@/lib/db';
 import { getCurrentUserId } from '@/lib/server/context';
-import { touch, ActionError } from './_shared';
-import type { Milestone } from '@prisma/client';
+import { ownPlan, missingRecord } from './_shared';
 
 export type MilestoneStatus = 'todo' | 'done';
+type MilestoneFields = { title: string; targetDate: Date; targetValue?: number | null; order?: number };
 
-// Milestone 无 userId 字段，归属通过父 Plan 校验。
-async function ownPlan(planId: string, userId: string): Promise<void> {
-  const plan = await prisma.plan.findFirst({ where: { id: planId, userId }, select: { id: true } });
-  if (!plan) throw new ActionError('not_found', 'plan not found');
-}
-
-export async function createMilestone(input: {
-  planId: string;
-  title: string;
-  targetDate: Date;
-  targetValue?: number;
-  order?: number;
-}): Promise<Milestone> {
+export async function createMilestone(input: MilestoneFields & { planId: string }) {
   const userId = await getCurrentUserId();
   await ownPlan(input.planId, userId);
-  const order =
-    input.order ??
-    (await prisma.milestone.count({ where: { planId: input.planId } }));
-  const m = await prisma.milestone.create({
-    data: {
-      planId: input.planId,
-      title: input.title,
-      targetDate: input.targetDate,
-      targetValue: input.targetValue ?? null,
-      order,
-    },
-  });
-  touch();
-  return m;
+  const last = await prisma.milestone.aggregate({ where: { planId: input.planId }, _max: { order: true } });
+  const order = input.order ?? (last._max.order ?? -1) + 1;
+  return prisma.milestone.create({ data: { ...input, order } });
 }
 
-export async function listMilestonesByPlan(planId: string): Promise<Milestone[]> {
+export async function listMilestonesByPlan(planId: string) {
   const userId = await getCurrentUserId();
   await ownPlan(planId, userId);
   return prisma.milestone.findMany({
-    where: { planId },
-    orderBy: [{ order: 'asc' }, { targetDate: 'asc' }],
+    where: { planId }, orderBy: [{ order: 'asc' }, { targetDate: 'asc' }],
   });
 }
 
-export async function updateMilestone(
-  id: string,
-  patch: Partial<{ title: string; targetDate: Date; targetValue: number | null; order: number }>,
-): Promise<Milestone> {
+export async function updateMilestone(id: string, patch: Partial<MilestoneFields & { status: MilestoneStatus }>) {
   const userId = await getCurrentUserId();
-  const existing = await prisma.milestone.findUnique({
-    where: { id },
-    include: { plan: { select: { userId: true } } },
-  });
-  if (!existing || existing.plan.userId !== userId) {
-    throw new ActionError('not_found', 'milestone not found');
-  }
-  await prisma.milestone.update({ where: { id }, data: patch });
-  const updated = await prisma.milestone.findUnique({ where: { id } });
-  if (!updated) throw new ActionError('not_found', 'milestone not found');
-  touch();
-  return updated;
+  return prisma.milestone.update({ where: { id, plan: { userId } }, data: patch }).catch(missingRecord);
 }
 
-export async function setMilestoneStatus(
-  id: string,
-  status: MilestoneStatus,
-): Promise<Milestone> {
-  const userId = await getCurrentUserId();
-  const existing = await prisma.milestone.findUnique({
-    where: { id },
-    include: { plan: { select: { userId: true } } },
-  });
-  if (!existing || existing.plan.userId !== userId) {
-    throw new ActionError('not_found', 'milestone not found');
-  }
-  const updated = await prisma.milestone.update({ where: { id }, data: { status } });
-  touch();
-  return updated;
+export function setMilestoneStatus(id: string, status: MilestoneStatus) {
+  return updateMilestone(id, { status });
 }
 
-export async function deleteMilestone(id: string): Promise<void> {
+export async function deleteMilestone(id: string) {
   const userId = await getCurrentUserId();
-  const existing = await prisma.milestone.findUnique({
-    where: { id },
-    include: { plan: { select: { userId: true } } },
-  });
-  if (!existing || existing.plan.userId !== userId) {
-    throw new ActionError('not_found', 'milestone not found');
-  }
-  await prisma.milestone.delete({ where: { id } });
-  touch();
+  return prisma.milestone.delete({ where: { id, plan: { userId } } }).catch(missingRecord);
 }

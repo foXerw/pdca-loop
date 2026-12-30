@@ -1,139 +1,87 @@
 import 'server-only';
 import { prisma } from '@/lib/db';
 import { getCurrentUserId } from '@/lib/server/context';
-import { touch, ActionError } from './_shared';
-import { periodRange, reviewStats, type ReviewPeriod, type ReviewStats } from '@/lib/rules/review';
-import type { Review } from '@prisma/client';
+import { ownPlan, ActionError, missingRecord } from './_shared';
+import { mondayOf } from '@/lib/rules/calendar';
+import { periodRange, reviewStats, type ReviewPeriod } from '@/lib/rules/review';
 
-export type ReviewWithPlan = Review & { plan: { id: string; title: string } | null };
+type Reflection = { wentWell?: string; blocked?: string; adjustments?: string };
 
-export async function createReview(input: {
+export async function createReview(input: Reflection & {
   planId?: string;
   period: ReviewPeriod;
-  wentWell?: string;
-  blocked?: string;
-  adjustments?: string;
   rangeStart: Date;
   rangeEnd: Date;
-}): Promise<Review> {
+}) {
   const userId = await getCurrentUserId();
-  const review = await prisma.review.create({
-    data: {
-      userId,
-      planId: input.planId ?? null,
-      period: input.period,
-      wentWell: input.wentWell ?? '',
-      blocked: input.blocked ?? '',
-      adjustments: input.adjustments ?? '',
-      rangeStart: input.rangeStart,
-      rangeEnd: input.rangeEnd,
-    },
-  });
-  touch();
-  return review;
+  if (input.planId) await ownPlan(input.planId, userId);
+  if (!(input.rangeStart <= input.rangeEnd)) throw new ActionError('bad_input', '周期范围无效');
+  return prisma.review.create({ data: { ...input, userId } });
 }
 
-export async function listReviews(): Promise<ReviewWithPlan[]> {
+const include = { plan: { select: { id: true, title: true } } };
+
+export async function listReviews() {
   const userId = await getCurrentUserId();
   return prisma.review.findMany({
-    where: { userId },
-    include: { plan: { select: { id: true, title: true } } },
-    orderBy: { rangeStart: 'desc' },
+    where: { userId }, include, orderBy: [{ rangeStart: 'desc' }, { createdAt: 'desc' }],
   });
 }
 
-export async function getReview(id: string): Promise<ReviewWithPlan | null> {
+export async function getReview(id: string) {
   const userId = await getCurrentUserId();
-  return prisma.review.findFirst({
-    where: { id, userId },
-    include: { plan: { select: { id: true, title: true } } },
-  });
+  return prisma.review.findUnique({ where: { id, userId }, include });
 }
 
-export async function updateReview(
-  id: string,
-  patch: Partial<{ wentWell: string; blocked: string; adjustments: string }>,
-): Promise<Review> {
+export async function updateReview(id: string, patch: Reflection) {
   const userId = await getCurrentUserId();
-  const res = await prisma.review.updateMany({ where: { id, userId }, data: patch });
-  if (res.count === 0) throw new ActionError('not_found', 'review not found');
-  const updated = await prisma.review.findUnique({ where: { id } });
-  if (!updated) throw new ActionError('not_found', 'review not found');
-  touch();
-  return updated;
+  return prisma.review.update({ where: { id, userId }, data: patch }).catch(missingRecord);
 }
 
-export async function deleteReview(id: string): Promise<void> {
+export async function deleteReview(id: string) {
   const userId = await getCurrentUserId();
-  const res = await prisma.review.deleteMany({ where: { id, userId } });
-  if (res.count === 0) throw new ActionError('not_found', 'review not found');
-  touch();
+  return prisma.review.delete({ where: { id, userId } }).catch(missingRecord);
 }
 
-export type ReviewPrefill = {
-  rangeStart: Date;
-  rangeEnd: Date;
-  stats: ReviewStats;
-  planTitle: string | null;
-};
-
-// 按周期（可选计划）汇总本期客观统计，供新建回顾页预填展示。
-export async function getReviewPrefill(
-  period: ReviewPeriod,
-  planId?: string,
-): Promise<ReviewPrefill> {
+export async function getReviewPrefill(period: ReviewPeriod, planId?: string, now = new Date()) {
   const userId = await getCurrentUserId();
-  const now = new Date();
   const { rangeStart, rangeEnd } = periodRange(period, now);
-
-  let planTitle: string | null = null;
-  const checkIns: { occurredAt: Date; value?: number | null }[] = [];
-  const tasks: { status: string }[] = [];
-
-  if (planId) {
-    const plan = await prisma.plan.findFirst({
-      where: { id: planId, userId },
-      select: { id: true, title: true },
-    });
-    if (!plan) throw new ActionError('not_found', 'plan not found');
-    planTitle = plan.title;
-    const cis = await prisma.checkIn.findMany({
-      where: { planId, userId },
-      select: { occurredAt: true, value: true },
-    });
-    checkIns.push(...cis);
-    const ts = await prisma.task.findMany({
-      where: { planId, userId },
-      select: { status: true },
-    });
-    tasks.push(...ts);
-  } else {
-    const cis = await prisma.checkIn.findMany({
-      where: { userId },
-      select: { occurredAt: true, value: true },
-    });
-    checkIns.push(...cis);
-    const ts = await prisma.task.findMany({
-      where: { userId },
-      select: { status: true },
-    });
-    tasks.push(...ts);
-  }
-
+  const scope = { userId, planId };
+  const plan = planId ? await ownPlan(planId, userId) : null;
+  const range = { gte: rangeStart, lte: rangeEnd };
+  const completed = { completedAt: range };
+  // Each task counts once, including recurring tasks completed multiple times.
+  const [before, checkIns, tasks] = await Promise.all([
+    prisma.checkIn.aggregate({
+      where: { ...scope, occurredAt: { lt: rangeStart } }, _sum: { value: true },
+    }),
+    prisma.checkIn.findMany({
+      where: { ...scope, occurredAt: range }, select: { occurredAt: true, value: true },
+    }),
+    prisma.task.findMany({
+      where: {
+        ...scope,
+        OR: [
+          { createdAt: range }, { dueAt: range }, { completions: { some: completed } },
+          { recurrence: { in: ['daily', 'weekly'] }, createdAt: { lte: rangeEnd }, plan: { status: 'active' } },
+        ],
+      },
+      select: { _count: { select: { completions: { where: completed } } } },
+    }),
+  ]);
   return {
-    rangeStart,
-    rangeEnd,
-    stats: reviewStats({ checkIns, tasks, rangeStart, rangeEnd }),
-    planTitle,
+    rangeStart, rangeEnd, planTitle: plan?.title ?? null,
+    stats: reviewStats({
+      checkIns, rangeStart, rangeEnd, initialProgress: before._sum.value ?? 0,
+      tasks: tasks.map(t => ({ status: t._count.completions > 0 ? 'done' : 'todo' })),
+    }),
   };
 }
 
-// 仪表盘红点：本周回顾是否已做。
-export async function hasReviewForCurrentWeek(): Promise<boolean> {
+export async function hasReviewForCurrentWeek(now = new Date()) {
   const userId = await getCurrentUserId();
-  const { rangeStart } = periodRange('week', new Date());
-  const count = await prisma.review.count({
-    where: { userId, period: 'week', rangeStart: { gte: rangeStart } },
-  });
-  return count > 0;
+  return !!(await prisma.review.findFirst({
+    where: { userId, period: 'week', rangeStart: { gte: mondayOf(now), lte: now } },
+    select: { id: true },
+  }));
 }

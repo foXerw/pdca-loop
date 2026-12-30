@@ -1,87 +1,42 @@
 'use client';
 
 import { useActionState } from 'react';
-import {
-  setMilestoneStatusAction,
-  deleteMilestoneAction,
-  type ActionState,
-} from '@/app/actions';
-import type { Milestone } from '@prisma/client';
+import { setMilestoneStatusAction, deleteMilestoneAction } from '@/app/actions';
+import { FormMessage } from '@/app/ui/FormMessage';
 
-export type MilestoneWithStatus = Milestone & {
-  derived: 'todo' | 'done' | 'overdue';
+export type MilestoneWithStatus = {
+  id: string; title: string; dateLabel: string; status: string;
+  targetValue: number | null; derived: 'todo' | 'done' | 'overdue';
 };
 
-const BADGE: Record<MilestoneWithStatus['derived'], string> = {
-  todo: '待办',
-  done: '已完成',
-  overdue: '已逾期',
-};
+const labels = { todo: '待办', done: '已完成', overdue: '已逾期' };
 
-const BADGE_CLASS: Record<MilestoneWithStatus['derived'], string> = {
-  todo: 'text-neutral-500',
-  done: 'text-emerald-600 dark:text-emerald-400',
-  overdue: 'text-red-600 dark:text-red-400',
-};
-
-export function MilestoneRow({
-  milestone,
-  planId,
-}: {
-  milestone: MilestoneWithStatus;
-  planId: string;
-}) {
-  const [, statusAction, statusPending] = useActionState<ActionState, FormData>(
-    setMilestoneStatusAction,
-    {},
-  );
-  const [, deleteAction, deletePending] = useActionState<ActionState, FormData>(
-    deleteMilestoneAction,
-    {},
-  );
-  const m = milestone;
-
+export function MilestoneRow({ milestone: m }: { milestone: MilestoneWithStatus }) {
+  const [state, update, busy] = useActionState(setMilestoneStatusAction, {});
+  const [result, remove, deleting] = useActionState(deleteMilestoneAction, {});
   return (
-    <li className="flex items-center justify-between gap-2 rounded-md border border-neutral-200 px-3 py-2 text-sm dark:border-neutral-800">
-      <div className="flex flex-wrap items-baseline gap-x-2">
-        <span className={`text-xs ${BADGE_CLASS[m.derived]}`}>{BADGE[m.derived]}</span>
-        <span className={m.status === 'done' ? 'line-through text-neutral-400' : ''}>
-          {m.title}
-        </span>
-        <span className="text-xs text-neutral-500">
-          目标 {m.targetDate.toLocaleDateString('zh-CN')}
-        </span>
-        {m.targetValue != null && (
-          <span className="text-xs tabular-nums text-neutral-500">
-            · {m.targetValue.toLocaleString()}
-          </span>
-        )}
+    <li>
+      <div className="section-title flex-wrap">
+        <div>
+          <span className={m.derived === 'overdue' ? 'error' : 'tag'}>{labels[m.derived]}</span> {m.title}
+          <p className="meta">{m.dateLabel}{m.targetValue !== null && ` · 目标 ${m.targetValue}`}</p>
+        </div>
+        <div className="flex items-center gap-4">
+          {(m.derived !== 'done' || m.status === 'done') && (
+            <form action={update}>
+              <input type="hidden" name="id" value={m.id} />
+              <button className="text-link" name="status" value={m.status === 'done' ? 'todo' : 'done'} disabled={busy}>
+                {m.status === 'done' ? '撤销' : '完成'}
+              </button>
+            </form>
+          )}
+          <form action={remove} onSubmit={e => { if (!confirm('确定删除这个里程碑？')) e.preventDefault(); }}>
+            <input type="hidden" name="id" value={m.id} />
+            <button className="danger" disabled={deleting}>删除</button>
+          </form>
+        </div>
       </div>
-      <div className="flex shrink-0 gap-2">
-        <form action={statusAction}>
-          <input type="hidden" name="id" value={m.id} />
-          <button
-            type="submit"
-            name="status"
-            value={m.status === 'done' ? 'todo' : 'done'}
-            disabled={statusPending}
-            className="text-xs text-neutral-500 hover:text-neutral-900 disabled:opacity-50 dark:hover:text-neutral-100"
-          >
-            {m.status === 'done' ? '撤销' : '完成'}
-          </button>
-        </form>
-        <form action={deleteAction}>
-          <input type="hidden" name="id" value={m.id} />
-          <input type="hidden" name="planId" value={planId} />
-          <button
-            type="submit"
-            disabled={deletePending}
-            className="text-xs text-neutral-400 hover:text-red-600 disabled:opacity-50"
-          >
-            删除
-          </button>
-        </form>
-      </div>
+      <FormMessage state={state} /><FormMessage state={result} />
     </li>
   );
 }

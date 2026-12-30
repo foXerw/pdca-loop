@@ -1,3 +1,5 @@
+import { mondayOf } from './calendar';
+
 export type ReviewPeriod = 'week' | 'month' | 'quarter' | 'custom';
 
 // 计算回顾周期对应的 [rangeStart, rangeEnd]。
@@ -14,9 +16,7 @@ export function periodRange(
   const end = now;
   let start: Date;
   if (period === 'week') {
-    // ISO 周：周一开始。getDay() 0=周日..6=周六
-    const diff = (now.getDay() + 6) % 7;
-    start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diff);
+    start = mondayOf(now);
   } else if (period === 'month') {
     start = new Date(now.getFullYear(), now.getMonth(), 1);
   } else {
@@ -27,6 +27,7 @@ export function periodRange(
 }
 
 export type ReviewStatsInput = {
+  initialProgress?: number;
   checkIns: { occurredAt: Date; value?: number | null }[];
   tasks: { status: string }[];
   rangeStart: Date;
@@ -49,8 +50,8 @@ export function reviewStats(input: ReviewStatsInput): ReviewStats {
   const startMs = rangeStart.getTime();
   const endMs = rangeEnd.getTime();
   let checkInCount = 0;
-  let progressBefore = 0;
-  let progressAfter = 0;
+  let progressBefore = input.initialProgress ?? 0;
+  let progressAfter = progressBefore;
   for (const c of checkIns) {
     const t = c.occurredAt.getTime();
     const v = c.value ?? 0;

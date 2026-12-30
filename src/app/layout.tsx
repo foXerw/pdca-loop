@@ -1,103 +1,40 @@
-import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
-import Link from "next/link";
-import "./globals.css";
-import { NotificationBell, type NotificationBellItem } from "./ui/NotificationBell";
-import { ServiceWorkerRegister } from "./ui/ServiceWorkerRegister";
-import { listNotifications, unreadNotificationCount } from "@/lib/server/actions/notification";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+import type { Metadata, Viewport } from 'next';
+import Link from 'next/link';
+import { Settings2 } from 'lucide-react';
+import './globals.css';
+import { Navigation } from './ui/Navigation';
+import { NotificationBell } from './ui/NotificationBell';
+import { ServiceWorkerRegister } from './ui/ServiceWorkerRegister';
+import { listNotifications, notificationItem, unreadNotificationCount } from '@/lib/server/actions/notification';
 
 export const metadata: Metadata = {
-  title: "pdca-loop",
-  description: "PDCA 闭环式个人计划管理",
-  manifest: "/manifest.webmanifest",
-  appleWebApp: {
-    title: "pdca-loop",
-    capable: true,
-    statusBarStyle: "black-translucent",
-  },
-  icons: {
-    icon: [{ url: "/icon-192.png", sizes: "192x192", type: "image/png" }],
-    apple: [{ url: "/apple-icon.png", sizes: "180x180", type: "image/png" }],
-  },
+  title: { default: '今日概览 · PDCA Loop', template: '%s · PDCA Loop' },
+  description: '管理个人计划、记录进展，定期回顾和调整。',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: { title: 'PDCA Loop', capable: true },
+  icons: { icon: '/icon.svg', apple: '/apple-icon.png' },
 };
 
-export const viewport: Viewport = {
-  themeColor: "#0a0a0a",
-  width: "device-width",
-  initialScale: 1,
-};
-
+export const viewport: Viewport = { themeColor: '#146653', width: 'device-width', initialScale: 1 };
 export const dynamic = 'force-dynamic';
 
-function parseItem(n: {
-  id: string;
-  type: string;
-  payload: string;
-  readAt: Date | null;
-}): NotificationBellItem {
-  try {
-    const p = JSON.parse(n.payload) as { title: string; body: string; href: string };
-    return { id: n.id, title: p.title, body: p.body, href: p.href, read: !!n.readAt };
-  } catch {
-    return { id: n.id, title: n.type, body: '', href: '/', read: !!n.readAt };
-  }
-}
-
-export default async function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
-  const [count, notifs] = await Promise.all([
-    unreadNotificationCount(),
-    listNotifications(),
-  ]);
-  const items = notifs.slice(0, 5).map(parseItem);
-
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const [count, notifications] = await Promise.all([unreadNotificationCount(), listNotifications(5)]);
   return (
-    <html
-      lang="zh-CN"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col">
+    <html lang="zh-CN">
+      <body>
         <ServiceWorkerRegister />
-        <header className="border-b border-neutral-200 dark:border-neutral-800">
-          <nav className="mx-auto flex max-w-3xl items-center gap-4 px-4 py-3">
-            <Link href="/" className="font-semibold">
-              pdca-loop
+        <header className="topbar">
+          <div className="shell topbar-inner">
+            <Link href="/" className="brand" aria-label="PDCA Loop 首页">
+              <span className="brand-mark" />PDCA Loop
             </Link>
-            <Link
-              href="/plans/new"
-              className="text-sm text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100"
-            >
-              新建计划
-            </Link>
-            <Link
-              href="/reviews"
-              className="text-sm text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100"
-            >
-              回顾
-            </Link>
-            <Link
-              href="/settings"
-              className="text-sm text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100"
-            >
-              设置
-            </Link>
-            <div className="ml-auto">
-              <NotificationBell count={count} items={items} />
+            <Navigation />
+            <div className="tools">
+              <NotificationBell count={count} items={notifications.map(notificationItem)} />
+              <Link href="/settings" className="icon-btn" aria-label="设置" title="设置"><Settings2 size={20} /></Link>
             </div>
-          </nav>
+          </div>
         </header>
         {children}
       </body>

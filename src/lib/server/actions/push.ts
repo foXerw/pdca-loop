@@ -2,7 +2,7 @@ import 'server-only';
 import webpush from 'web-push';
 import { prisma } from '@/lib/db';
 import { getCurrentUserId } from '@/lib/server/context';
-import { touch } from './_shared';
+import { ActionError } from './_shared';
 
 export type PushSubscriptionInput = {
   endpoint: string;
@@ -27,28 +27,38 @@ function ensureVapid(): boolean {
   return true;
 }
 
+// A subscription is client-supplied, but delivery is a server-side HTTP request.
+// Check stored endpoints as well as new subscriptions before any network I/O.
+function allowedEndpoint(endpoint: string): boolean {
+  if (typeof endpoint !== 'string' || !URL.canParse(endpoint)) return false;
+  const url = new URL(endpoint);
+  if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) return false;
+  const hosts = [
+    'fcm.googleapis.com', 'updates.push.services.mozilla.com', 'web.push.apple.com',
+    ...(process.env.WEB_PUSH_HOSTS ?? '').split(',').map(host => host.trim().toLowerCase()),
+  ];
+  return hosts.includes(url.hostname) || url.hostname.endsWith('.notify.windows.com');
+}
+
 export async function savePushSubscription(sub: PushSubscriptionInput): Promise<void> {
   const userId = await getCurrentUserId();
-  const existing = await prisma.pushSubscription.findFirst({
-    where: { userId, endpoint: sub.endpoint },
-  });
-  if (existing) {
-    await prisma.pushSubscription.update({
-      where: { id: existing.id },
-      data: { keys: JSON.stringify(sub.keys) },
-    });
-  } else {
-    await prisma.pushSubscription.create({
-      data: { userId, endpoint: sub.endpoint, keys: JSON.stringify(sub.keys) },
-    });
+  const { endpoint, keys } = sub;
+  if (!allowedEndpoint(endpoint) ||
+      !keys || typeof keys.auth !== 'string' || !keys.auth || typeof keys.p256dh !== 'string' || !keys.p256dh) {
+    throw new ActionError('bad_input', '推送订阅格式无效');
   }
-  touch();
+  const data = { keys: JSON.stringify(keys) };
+  await prisma.pushSubscription.upsert({
+    where: { userId_endpoint: { userId, endpoint } },
+    create: { userId, endpoint, ...data },
+    update: data,
+  });
 }
 
 export async function removePushSubscription(endpoint: string): Promise<void> {
   const userId = await getCurrentUserId();
+  if (typeof endpoint !== 'string' || !endpoint) throw new ActionError('bad_input', '订阅地址无效');
   await prisma.pushSubscription.deleteMany({ where: { userId, endpoint } });
-  touch();
 }
 
 export async function dispatchPush(
@@ -61,14 +71,22 @@ export async function dispatchPush(
   let failed = 0;
   const body = JSON.stringify(payload);
   for (const s of subs) {
+    if (!allowedEndpoint(s.endpoint)) {
+      failed++;
+      continue;
+    }
     try {
       await webpush.sendNotification(
         { endpoint: s.endpoint, keys: JSON.parse(s.keys) as { p256dh: string; auth: string } },
         body,
+        { timeout: 10_000 },
       );
       sent += 1;
-    } catch {
-      // 单条失败不阻断其余（订阅可能已过期）
+    } catch (error) {
+      if (error && typeof error === 'object' && 'statusCode' in error &&
+          (error.statusCode === 404 || error.statusCode === 410)) {
+        await prisma.pushSubscription.deleteMany({ where: { id: s.id, userId, keys: s.keys } });
+      }
       failed += 1;
     }
   }

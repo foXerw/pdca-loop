@@ -13,8 +13,8 @@ const base = {
   cadence: 'none', cadenceTimes: null, status: 'active',
   targetValue: null, targetUnit: null, startAt: new Date(), dueAt: null, icon: null,
   createdAt: new Date(), updatedAt: new Date(),
-  progress: 0, streak: { current: 0, longest: 0 }, thisPeriodCount: null,
-} as PlanOverview;
+  progress: 0, checkedToday: false, streak: { current: 0, longest: 0 }, thisPeriodCount: null,
+} satisfies PlanOverview;
 
 describe('PlanCard', () => {
   it('量化计划显示进度数字', () => {

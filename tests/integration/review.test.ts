@@ -98,7 +98,7 @@ describe('getReviewPrefill', () => {
       targetUnit: 'x',
     });
     const now = new Date();
-    const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2);
+    const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (now.getDay() + 6) % 7);
     // 期前 + 期内打卡
     await createCheckIn({ planId: plan.id, value: 10, occurredAt: new Date(weekStart.getTime() - 86400000) });
     await createCheckIn({ planId: plan.id, value: 5, occurredAt: now });

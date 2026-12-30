@@ -11,6 +11,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    globalSetup: ['tests/global-setup.ts'],
     setupFiles: ['tests/setup-jest-dom.ts'],
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'tests/**/*.test.ts'],
     // 集成测试共享同一个 test.db，且 beforeAll 调用 resetTestDb 重建数据。

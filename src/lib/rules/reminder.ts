@@ -1,3 +1,5 @@
+import { dayKey, weekMondayKey, reviewDayReached } from './calendar';
+
 export type ReminderType = 'task_due' | 'review_due' | 'streak_risk';
 
 export type Reminder = {
@@ -9,24 +11,11 @@ export type Reminder = {
 };
 
 export type ReminderInput = {
-  settings: { dailyCheckHour: number };
+  settings: { dailyCheckHour: number; reviewDayOfWeek?: number };
   dueTasks: { id: string; title: string; planId: string }[];
   reviewDueWeek: boolean;
   atRiskPlans: { id: string; title: string; cadence: 'daily' | 'weekly'; remaining: number }[];
 };
-
-function dayKey(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-function weekMondayKey(d: Date): string {
-  const diff = (d.getDay() + 6) % 7; // ISO 周：周一为起点
-  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - diff);
-  return dayKey(monday);
-}
 
 // 计算当前应触发的提醒。仅当 now 已到「每日检查时间」才产出（到点未完成语义）。
 export function computeDueReminders(input: ReminderInput, now: Date): Reminder[] {
@@ -47,7 +36,7 @@ export function computeDueReminders(input: ReminderInput, now: Date): Reminder[]
     });
   }
 
-  if (input.reviewDueWeek) {
+  if (input.reviewDueWeek && reviewDayReached(now, input.settings.reviewDayOfWeek ?? 1)) {
     out.push({
       type: 'review_due',
       key: `review_due:week:${weekMondayKey(now)}`,
@@ -71,7 +60,7 @@ export function computeDueReminders(input: ReminderInput, now: Date): Reminder[]
         type: 'streak_risk',
         key: `streak_risk:${p.id}:${dayKey(now)}`,
         title: `「${p.title}」今天还没打卡`,
-        body: 'streak 即将断签，去打个卡吧。',
+        body: '今天还差一次打卡，继续保持吧。',
         href: `/plans/${p.id}`,
       });
     }

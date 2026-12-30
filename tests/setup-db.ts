@@ -1,13 +1,8 @@
-import { execSync } from 'node:child_process';
 import { prisma } from '@/lib/db';
 // 注意：DATABASE_URL 由 vitest.config.ts 顶层设置，不要在此处赋值（import 提升）。
 
 export async function resetTestDb(): Promise<void> {
-  // 确保 test.db schema 最新
-  execSync('npx prisma migrate deploy', {
-    env: { ...process.env, DATABASE_URL: 'file:./test.db' },
-    stdio: 'ignore',
-  });
+  if (process.env.DATABASE_URL !== 'file:./test.db') throw new Error('需要隔离的测试库');
   // 清表（顺序尊重外键）
   await prisma.notification.deleteMany();
   await prisma.pushSubscription.deleteMany();

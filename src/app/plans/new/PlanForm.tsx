@@ -1,119 +1,80 @@
 'use client';
 
 import { useActionState, useState } from 'react';
-import { createPlanAction, type ActionState } from '@/app/actions';
+import { createPlanAction, updatePlanAction } from '@/app/actions';
+import { FormMessage } from '@/app/ui/FormMessage';
 
-type Template = 'deadline-quant' | 'milestone' | 'daily' | 'weekly' | 'custom';
+const templates = [
+  ['deadline-quant', '终点·量化'], ['milestone', '终点·里程碑'], ['daily', '每日练习'],
+  ['weekly', '每周练习'], ['custom', '自定义'],
+] as const;
 
-const inputCls = 'w-full rounded-md border border-neutral-300 px-3 py-2 text-sm dark:border-neutral-700';
+type EditablePlan = {
+  id: string; title: string; description: string; cadence: string; cadenceTimes: number | null;
+  targetValue: number | null; targetUnit: string | null; dueAt: string;
+};
 
-export function PlanForm() {
-  const [state, formAction, pending] = useActionState<ActionState, FormData>(
-    createPlanAction,
-    {},
-  );
-  const [tpl, setTpl] = useState<Template>('deadline-quant');
-  const [cadence, setCadence] = useState<'none' | 'daily' | 'weekly'>('none');
-
-  const showTarget = tpl === 'deadline-quant' || tpl === 'custom';
-  const showDue = tpl === 'deadline-quant' || tpl === 'milestone' || tpl === 'custom';
-  const showCadenceTimes = tpl === 'weekly' || (tpl === 'custom' && cadence === 'weekly');
-  const showCadenceSelect = tpl === 'custom';
-
+export function PlanForm({ initialTemplate, plan }: { initialTemplate?: string; plan?: EditablePlan }) {
+  const [state, action, pending] = useActionState(plan ? updatePlanAction : createPlanAction, {});
+  const [title, setTitle] = useState(plan?.title ?? '');
+  const [description, setDescription] = useState(plan?.description ?? '');
+  const [value, setValue] = useState(String(plan?.targetValue ?? ''));
+  const [unit, setUnit] = useState(plan?.targetUnit ?? '');
+  const [dueAt, setDueAt] = useState(plan?.dueAt ?? '');
+  const [times, setTimes] = useState(String(plan?.cadenceTimes ?? 3));
+  const preset = templates.find(([value]) => value === initialTemplate)?.[0] ?? 'deadline-quant';
+  const [template, setTemplate] = useState(plan ? 'custom' : preset);
+  const [cadence, setCadence] = useState(plan?.cadence ?? 'none');
+  const custom = template === 'custom';
+  const showTarget = template === 'deadline-quant' || custom;
+  const weekly = template === 'weekly' || (custom && cadence === 'weekly');
   return (
-    <form action={formAction} className="space-y-4">
-      <input type="hidden" name="template" value={tpl} />
-
-      <div className="space-y-1">
-        <label htmlFor="title" className="text-sm font-medium">标题</label>
-        <input id="title" name="title" required placeholder="给计划起个名字" className={inputCls} />
-      </div>
-
-      <div className="space-y-1">
-        <span className="text-sm font-medium">模板</span>
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-          {([
-            ['deadline-quant', '终点·量化'],
-            ['milestone', '终点·里程碑'],
-            ['daily', '每日练习'],
-            ['weekly', '每周练习'],
-            ['custom', '自定义'],
-          ] as const).map(([value, label]) => (
-            <label key={value} className="flex items-center gap-1">
-              <input
-                type="radio"
-                name="template-radio"
-                value={value}
-                checked={tpl === value}
-                onChange={() => { setTpl(value); setCadence('none'); }}
-              />
-              {label}
-            </label>
-          ))}
-        </div>
-      </div>
-
-      <div className="space-y-1">
-        <label htmlFor="description" className="text-sm font-medium">描述</label>
-        <textarea id="description" name="description" rows={2} placeholder="这个计划为什么重要？" className={inputCls} />
-      </div>
-
-      {showCadenceSelect && (
-        <div className="space-y-1">
-          <label htmlFor="cadence" className="text-sm font-medium">节奏</label>
-          <select
-            id="cadence"
-            name="cadence"
-            value={cadence}
-            onChange={(e) => setCadence(e.target.value as 'none' | 'daily' | 'weekly')}
-            className={inputCls}
-          >
-            <option value="none">无（一次性/里程碑驱动）</option>
+    <form action={action} className="stack">
+      {plan ? <input type="hidden" name="id" value={plan.id} /> : (
+        <fieldset>
+          <legend>模板</legend>
+          <div className="options">
+            {templates.map(([value, label]) => (
+              <label key={value}>
+                <input type="radio" name="template" value={value} checked={template === value}
+                  onChange={() => setTemplate(value)} />{label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
+      <label className="field">标题
+        <input name="title" required maxLength={200} placeholder="给计划起个名字" value={title} onChange={e => setTitle(e.target.value)} />
+      </label>
+      {custom && (
+        <label className="field"><span>节奏</span>
+          <select aria-label="节奏" name="cadence" value={cadence} onChange={e => setCadence(e.target.value)}>
+            <option value="none">不重复</option>
             <option value="daily">每日</option>
             <option value="weekly">每周</option>
           </select>
-        </div>
+        </label>
       )}
-
-      {showCadenceTimes && (
-        <div className="space-y-1">
-          <label htmlFor="cadenceTimes" className="text-sm font-medium">每周次数</label>
-          <input id="cadenceTimes" name="cadenceTimes" type="number" min={1} defaultValue={3} className={inputCls} />
-        </div>
-      )}
-
-      {(showTarget || showDue) && (
-        <div className="space-y-2">
-          {showTarget && (
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label htmlFor="targetValue" className="text-sm font-medium">目标值</label>
-                <input id="targetValue" name="targetValue" type="number" inputMode="decimal" placeholder="例如 100" className={inputCls} />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="targetUnit" className="text-sm font-medium">单位</label>
-                <input id="targetUnit" name="targetUnit" placeholder="次 / 篇 / 分钟…" className={inputCls} />
-              </div>
-            </div>
-          )}
-          {showDue && (
-            <div className="space-y-1">
-              <label htmlFor="dueAt" className="text-sm font-medium">截止日期</label>
-              <input id="dueAt" name="dueAt" type="date" className={inputCls} />
-            </div>
-          )}
-        </div>
-      )}
-
-      {state.error && <p className="text-sm text-red-600 dark:text-red-400">{state.error}</p>}
-
-      <button
-        type="submit"
-        disabled={pending}
-        className="rounded-md bg-neutral-900 px-4 py-2 text-sm text-white disabled:opacity-50 hover:bg-neutral-700 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-300"
-      >
-        {pending ? '创建中…' : '创建计划'}
-      </button>
+      {weekly && <label className="field">每周次数
+        <input name="cadenceTimes" type="number" min={1} max={2147483647} required value={times} onChange={e => setTimes(e.target.value)} />
+      </label>}
+      {showTarget && <div className="fields">
+        <label className="field">目标值
+          <input name="targetValue" type="number" inputMode="decimal" min="0" step="any" placeholder="例如 100"
+            value={value} onChange={e => setValue(e.target.value)} />
+        </label>
+        <label className="field">单位
+          <input name="targetUnit" placeholder="次、篇、分钟…" value={unit} onChange={e => setUnit(e.target.value)} />
+        </label>
+      </div>}
+      {(showTarget || template === 'milestone') && <label className="field">截止日期
+        <input name="dueAt" type="date" value={dueAt} onChange={e => setDueAt(e.target.value)} />
+      </label>}
+      <label className="field">描述
+        <textarea name="description" rows={3} placeholder="这个计划为什么重要？" value={description} onChange={e => setDescription(e.target.value)} />
+      </label>
+      <FormMessage state={state} />
+      <button className="btn primary" disabled={pending}>{pending ? '保存中…' : plan ? '保存修改' : '创建计划'}</button>
     </form>
   );
 }

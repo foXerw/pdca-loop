@@ -1,87 +1,64 @@
 import 'server-only';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { getCurrentUserId } from '@/lib/server/context';
-import { touch } from './_shared';
 import { getUserSettings } from './settings';
 import { listTodaysTasks } from './task';
 import { hasReviewForCurrentWeek } from './review';
-import { listActivePlansOverview } from './plan';
+import { startOfDay, mondayOf } from '@/lib/rules/calendar';
+import { summarizePlan } from '@/lib/rules/overview';
 import { dispatchPush } from './push';
-import { computeDueReminders } from '@/lib/rules/reminder';
+import { computeDueReminders, type ReminderInput } from '@/lib/rules/reminder';
 
-// 扫描「到点未完成」项，写 Notification（带去重，每个 key 每天最多一条）。
-// 由 instrumentation setInterval（自托管/next start）或 /api/cron/reminders（Vercel Cron）触发。
-export async function runReminderScan(): Promise<{ created: number }> {
+export async function runReminderScan(now = new Date()) {
+  const settings = await getUserSettings();
+  if (now.getHours() < settings.dailyCheckHour) return { created: 0 };
   const userId = await getCurrentUserId();
-  const now = new Date();
-
-  const [settings, todaysTasks, reviewDone, activePlans] = await Promise.all([
-    getUserSettings(),
-    listTodaysTasks(),
-    hasReviewForCurrentWeek(),
-    listActivePlansOverview(),
-  ]);
-
-  const dueTasks = todaysTasks
-    .filter((t) => t.status === 'todo')
-    .map((t) => ({ id: t.id, title: t.title, planId: t.planId }));
-
-  // at-risk：循环计划、streak>0、当前周期未达标
-  const atRiskPlans: { id: string; title: string; cadence: 'daily' | 'weekly'; remaining: number }[] = [];
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  for (const p of activePlans) {
-    const cadence = p.cadence as 'none' | 'daily' | 'weekly';
-    if (cadence === 'none' || p.streak.current <= 0) continue;
-    if (cadence === 'daily') {
-      const checkedInToday = await prisma.checkIn.findFirst({
-        where: { planId: p.id, userId, occurredAt: { gte: startOfToday, lt: endOfToday } },
-        select: { id: true },
-      });
-      if (!checkedInToday) atRiskPlans.push({ id: p.id, title: p.title, cadence: 'daily', remaining: 1 });
-    } else {
-      const need = p.cadenceTimes ?? 1;
-      const done = p.thisPeriodCount ?? 0;
-      if (done < need) atRiskPlans.push({ id: p.id, title: p.title, cadence: 'weekly', remaining: need - done });
-    }
-  }
-
-  const candidates = computeDueReminders(
-    { settings, dueTasks, reviewDueWeek: !reviewDone, atRiskPlans },
-    now,
-  );
-
-  if (candidates.length === 0) return { created: 0 };
-
-  // 去重：本用户今日已存在的通知 key 集合
-  const existing = await prisma.notification.findMany({
-    where: { userId, createdAt: { gte: startOfToday } },
-    select: { payload: true },
-  });
-  const seen = new Set<string>();
-  for (const n of existing) {
-    try {
-      const parsed = JSON.parse(n.payload) as { key?: string };
-      if (parsed.key) seen.add(parsed.key);
-    } catch {
-      // 忽略畸形 payload
-    }
-  }
-
-  let created = 0;
-  for (const r of candidates) {
-    if (seen.has(r.key)) continue;
-    await prisma.notification.create({
-      data: {
-        userId,
-        type: r.type,
-        payload: JSON.stringify({ key: r.key, title: r.title, body: r.body, href: r.href }),
+  // Only the current and preceding period can determine whether a streak is at risk.
+  const since = startOfDay(mondayOf(now), -7);
+  const [dueTasks, reviewDone, plans] = await Promise.all([
+    listTodaysTasks(now),
+    hasReviewForCurrentWeek(now),
+    prisma.plan.findMany({
+      where: { userId, status: 'active', cadence: { in: ['daily', 'weekly'] } },
+      select: {
+        id: true, title: true, cadence: true, cadenceTimes: true,
+        checkIns: { where: { userId, occurredAt: { gte: since, lte: now } }, select: { occurredAt: true } },
       },
-    });
-    created += 1;
-    // 同步触发浏览器推送（未配 VAPID 时空跑，应用内通知不受影响）
-    await dispatchPush(userId, { title: r.title, body: r.body, href: r.href });
+    }),
+  ]);
+  const atRiskPlans: ReminderInput['atRiskPlans'] = [];
+  for (const plan of plans) {
+    const { id, title, cadence, cadenceTimes } = plan;
+    const { streak, checkedToday, thisPeriodCount } = summarizePlan(plan, plan.checkIns, now);
+    if (!streak.current) continue;
+    if (cadence === 'daily' && !checkedToday) atRiskPlans.push({ id, title, cadence, remaining: 1 });
+    if (cadence === 'weekly') {
+      const remaining = (cadenceTimes ?? 1) - (thisPeriodCount ?? 0);
+      if (remaining > 0) atRiskPlans.push({ id, title, cadence, remaining });
+    }
   }
-  touch();
+  const candidates = computeDueReminders({ settings, dueTasks, reviewDueWeek: !reviewDone, atRiskPlans }, now);
+  if (!candidates.length) return { created: 0 };
+
+  const existing = await prisma.notification.findMany({
+    where: { userId, dedupKey: { in: candidates.map(r => r.key) } }, select: { dedupKey: true },
+  });
+  const seen = new Set(existing.map(n => n.dedupKey));
+  let created = 0;
+  for (const { type, key, ...message } of candidates) {
+    if (seen.has(key)) continue;
+    try {
+      await prisma.notification.create({
+        data: { userId, type, dedupKey: key, payload: JSON.stringify({ key, ...message }), createdAt: now },
+      });
+    } catch (error) {
+      // A parallel timer or cron invocation won the race. Only the winner sends push.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') continue;
+      throw error;
+    }
+    created++;
+    await dispatchPush(userId, message).catch(() => console.error('[reminder] 推送失败，站内通知已保存'));
+  }
   return { created };
 }

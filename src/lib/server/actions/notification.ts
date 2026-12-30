@@ -1,42 +1,52 @@
 import 'server-only';
 import { prisma } from '@/lib/db';
 import { getCurrentUserId } from '@/lib/server/context';
-import { touch, ActionError } from './_shared';
+import { missingRecord } from './_shared';
 import type { Notification } from '@prisma/client';
 
-// 未读优先（SQLite 中 NULL 在 ASC 时排前），再按时间倒序
-export async function listNotifications(): Promise<Notification[]> {
-  const userId = await getCurrentUserId();
-  return prisma.notification.findMany({
-    where: { userId },
-    orderBy: [{ readAt: 'asc' }, { createdAt: 'desc' }],
-  });
+export function notificationItem(n: Notification) {
+  const base = { id: n.id, read: !!n.readAt, createdAt: n.createdAt };
+  try {
+    const { title, body, href } = JSON.parse(n.payload);
+    if (typeof title === 'string' && typeof body === 'string' && typeof href === 'string' &&
+        /^\/(?:reviews\/new|plans\/[\w-]+)?$/.test(href)) {
+      return { ...base, title, body, href };
+    }
+  } catch {
+    // Entries from earlier versions can have malformed payloads.
+  }
+  return { ...base, title: n.type, body: '', href: '/' };
 }
 
-export async function unreadNotificationCount(): Promise<number> {
+export async function listNotifications(take?: number) {
+  const userId = await getCurrentUserId();
+  const unread = await prisma.notification.findMany({
+    where: { userId, readAt: null }, orderBy: { createdAt: 'desc' }, take,
+  });
+  if (take && unread.length === take) return unread;
+  const read = await prisma.notification.findMany({
+    where: { userId, readAt: { not: null } }, orderBy: { createdAt: 'desc' },
+    take: take ? take - unread.length : undefined,
+  });
+  return [...unread, ...read];
+}
+
+export async function unreadNotificationCount() {
   const userId = await getCurrentUserId();
   return prisma.notification.count({ where: { userId, readAt: null } });
 }
 
-export async function markNotificationRead(id: string): Promise<Notification> {
+export async function markNotificationRead(id: string) {
   const userId = await getCurrentUserId();
-  const res = await prisma.notification.updateMany({
-    where: { id, userId, readAt: null },
-    data: { readAt: new Date() },
-  });
-  if (res.count === 0) throw new ActionError('not_found', 'notification not found or already read');
-  const updated = await prisma.notification.findUnique({ where: { id } });
-  if (!updated) throw new ActionError('not_found', 'notification not found');
-  touch();
-  return updated;
+  return prisma.notification.update({
+    where: { id, userId }, data: { readAt: new Date() },
+  }).catch(missingRecord);
 }
 
-export async function markAllNotificationsRead(): Promise<number> {
+export async function markAllNotificationsRead() {
   const userId = await getCurrentUserId();
   const res = await prisma.notification.updateMany({
-    where: { userId, readAt: null },
-    data: { readAt: new Date() },
+    where: { userId, readAt: null }, data: { readAt: new Date() },
   });
-  touch();
   return res.count;
 }

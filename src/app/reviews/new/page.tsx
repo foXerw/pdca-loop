@@ -1,90 +1,53 @@
 import Link from 'next/link';
+import { notFound } from 'next/navigation';
 import { listPlans } from '@/lib/server/actions/plan';
 import { getReviewPrefill } from '@/lib/server/actions/review';
-import type { ReviewPeriod } from '@/lib/rules/review';
 import { ReviewForm } from './ReviewForm';
 
-export const dynamic = 'force-dynamic';
+export const metadata = { title: '新建回顾' };
 
-const PERIODS: { value: ReviewPeriod; label: string }[] = [
-  { value: 'week', label: '本周' },
-  { value: 'month', label: '本月' },
-  { value: 'quarter', label: '本季' },
-];
-
-export default async function NewReviewPage({
-  searchParams,
-}: {
+export default async function NewReviewPage({ searchParams }: {
   searchParams: Promise<{ period?: string; planId?: string }>;
 }) {
-  const sp = await searchParams;
-  const period = (sp.period as ReviewPeriod) || 'week';
-  const planId = sp.planId || undefined;
-
-  const [plans, prefill] = await Promise.all([
-    listPlans(),
-    getReviewPrefill(period, planId),
-  ]);
+  const query = await searchParams;
+  const period = query.period === 'month' || query.period === 'quarter' ? query.period : 'week';
+  const planId = typeof query.planId === 'string' && query.planId || undefined;
+  const plans = await listPlans();
+  if (planId && !plans.some(p => p.id === planId)) notFound();
+  const { stats, rangeStart, rangeEnd, planTitle } = await getReviewPrefill(period, planId);
 
   return (
-    <main className="mx-auto max-w-3xl px-4 py-6">
-      <Link
-        href="/reviews"
-        className="text-sm text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100"
-      >
-        ← 回顾列表
-      </Link>
-      <h1 className="mt-2 text-lg font-semibold">新建回顾</h1>
-
-      {/* 选择周期/范围：GET 表单，提交后刷新预填 */}
-      <form method="get" className="mt-4 flex flex-wrap items-end gap-3">
-        <div>
-          <label htmlFor="period" className="text-sm font-medium">周期</label>
-          <select
-            id="period"
-            name="period"
-            defaultValue={period}
-            className="ml-2 rounded-md border border-neutral-300 px-2 py-1.5 text-sm dark:border-neutral-700"
-          >
-            {PERIODS.map((p) => (
-              <option key={p.value} value={p.value}>{p.label}</option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label htmlFor="planId" className="text-sm font-medium">范围</label>
-          <select
-            id="planId"
-            name="planId"
-            defaultValue={planId ?? ''}
-            className="ml-2 rounded-md border border-neutral-300 px-2 py-1.5 text-sm dark:border-neutral-700"
-          >
-            <option value="">全部计划</option>
-            {plans.map((p) => (
-              <option key={p.id} value={p.id}>{p.title}</option>
-            ))}
-          </select>
-        </div>
-        <button
-          type="submit"
-          className="rounded-md border border-neutral-300 px-3 py-1.5 text-sm hover:border-neutral-500 dark:border-neutral-700"
-        >
-          重新预填
-        </button>
-      </form>
-
-      <p className="mt-2 text-xs text-neutral-500">
-        范围：{prefill.planTitle ?? '全部计划'} · {prefill.rangeStart.toLocaleDateString('zh-CN')} ~ {prefill.rangeEnd.toLocaleDateString('zh-CN')}
-      </p>
-
-      <div className="mt-4">
-        <ReviewForm
-          period={period}
-          planId={planId}
-          rangeStart={prefill.rangeStart}
-          rangeEnd={prefill.rangeEnd}
-          stats={prefill.stats}
-        />
+    <main className="shell narrow">
+      <Link className="back" href="/reviews">← 回顾列表</Link>
+      <div className="stack">
+        <h1>新建回顾</h1>
+        <section className="panel stack">
+          <form method="get" className="flex flex-wrap items-end gap-3">
+            <label className="field flex-1 min-w-24!">周期
+              <select name="period" defaultValue={period}>
+                <option value="week">本周</option><option value="month">本月</option><option value="quarter">本季</option>
+              </select>
+            </label>
+            <label className="field flex-[2] min-w-32!">范围
+              <select name="planId" defaultValue={planId ?? ''}>
+                <option value="">全部计划</option>
+                {plans.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+              </select>
+            </label>
+            <button className="btn">重新预填</button>
+          </form>
+          <p className="muted">{planTitle ?? '全部计划'} · {rangeStart.toLocaleDateString('zh-CN')} 至 {rangeEnd.toLocaleDateString('zh-CN')}</p>
+          <div className="fields">
+            <p>打卡 <strong>{stats.checkInCount}</strong> 次</p>
+            <p>任务完成 <strong>{stats.taskDone}/{stats.taskTotal}</strong>（{Math.round(stats.completionRate * 100)}%）</p>
+            {planId && <>
+              <p>期初进度 {stats.progressBefore.toLocaleString('zh-CN')}</p>
+              <p>进度变化 {stats.progressDelta >= 0 ? '+' : ''}{stats.progressDelta.toLocaleString('zh-CN')}</p>
+            </>}
+          </div>
+          <p className="meta">本期新建、到期、完成的任务及活跃循环任务，每项只计一次。{!planId && '选择单个计划可查看数值进展。'}</p>
+        </section>
+        <ReviewForm period={period} planId={planId} rangeStart={rangeStart.toISOString()} rangeEnd={rangeEnd.toISOString()} />
       </div>
     </main>
   );
